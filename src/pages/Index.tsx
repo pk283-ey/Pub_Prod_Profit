@@ -10,7 +10,7 @@ import { AlertCircle } from 'lucide-react';
 
 const Index = () => {
   const navigate = useNavigate();
-  const [storageMode, setStorageMode] = useState<'session' | 'supabase'>('session');
+  const [storageMode, setStorageMode] = useState<'session' | 'supabase'>('supabase');
   const [description, setDescription] = useState('');
   const [processing, setProcessing] = useState(false);
   const [steps, setSteps] = useState<Step[]>([]);
@@ -96,11 +96,45 @@ const Index = () => {
       newSteps[3] = { label: 'Building dashboard', status: 'active' };
       setSteps([...newSteps]);
 
-      // Store data in sessionStorage for session mode
+      // Store data in sessionStorage for session mode (skip if too large)
       if (storageMode === 'session') {
-        sessionStorage.setItem('vapm_data', JSON.stringify(result.records));
-        sessionStorage.setItem('vapm_upload_id', result.uploadId);
-        sessionStorage.setItem('vapm_file_name', file.name);
+        try {
+          const jsonStr = JSON.stringify(result.records);
+          if (jsonStr.length < 4_000_000) {
+            sessionStorage.setItem('vapm_data', jsonStr);
+            sessionStorage.setItem('vapm_upload_id', result.uploadId);
+            sessionStorage.setItem('vapm_file_name', file.name);
+          } else {
+            // Too large for sessionStorage, auto-switch to DB
+            console.warn('Data too large for sessionStorage, uploading to database instead');
+            const BATCH_SIZE = 500;
+            for (let i = 0; i < result.records.length; i += BATCH_SIZE) {
+              const chunk = result.records.slice(i, i + BATCH_SIZE);
+              const { error } = await supabase.from('product_data').insert(chunk as any);
+              if (error) throw new Error(`Insert error: ${error.message}`);
+            }
+            await supabase.from('upload_sessions').insert({
+              upload_id: result.uploadId,
+              file_name: file.name,
+              row_count: result.rowCount,
+              description: description || null,
+            });
+          }
+        } catch (storageErr) {
+          console.warn('sessionStorage failed, uploading to database instead');
+          const BATCH_SIZE = 500;
+          for (let i = 0; i < result.records.length; i += BATCH_SIZE) {
+            const chunk = result.records.slice(i, i + BATCH_SIZE);
+            const { error } = await supabase.from('product_data').insert(chunk as any);
+            if (error) throw new Error(`Insert error: ${error.message}`);
+          }
+          await supabase.from('upload_sessions').insert({
+            upload_id: result.uploadId,
+            file_name: file.name,
+            row_count: result.rowCount,
+            description: description || null,
+          });
+        }
       }
 
       await new Promise(r => setTimeout(r, 500));
