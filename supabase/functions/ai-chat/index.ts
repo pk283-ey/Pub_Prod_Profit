@@ -7,7 +7,7 @@ const corsHeaders = {
 
 const INSIGHTS_SYSTEM = `You are a senior pharma finance analyst. Analyse the following aggregated sales and margin data and produce exactly 4 concise insights. Each insight must be 2 sentences maximum. Cover: (1) overall performance vs budget, (2) best and worst performing therapy areas or dosage forms, (3) margin trend month-on-month, (4) one notable outlier or risk. Return ONLY a JSON array of 4 strings. No markdown, no preamble, no explanation.`;
 
-const CHAT_SYSTEM = `You are a senior pharma finance analyst assistant embedded in a product profitability dashboard. Answer questions accurately using the data context provided. For forecasting questions, extrapolate from visible month-on-month trends. If asked something outside the data scope, say so clearly — never fabricate numbers. Format multi-part answers with short bullet points.`;
+const CHAT_SYSTEM = `You are a senior pharma finance analyst assistant embedded in a product profitability dashboard. You have access to the user's uploaded Excel data including: the full list of column names, sample rows showing actual values, unique dimension values (therapy areas, products, regions, etc.), aggregated KPIs, and monthly trends. When asked about columns or data structure, refer to the "columns" and "sample_rows" fields in the data context. Answer questions accurately using the data context provided. For forecasting questions, extrapolate from visible month-on-month trends. If asked something truly outside the data scope, say so clearly — never fabricate numbers. Format multi-part answers with short bullet points.`;
 
 serve(async (req) => {
   if (req.method === "OPTIONS") {
