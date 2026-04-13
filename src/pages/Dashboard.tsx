@@ -75,7 +75,7 @@ const Dashboard = () => {
           .from('upload_sessions')
           .select('file_name')
           .eq('upload_id', uploadId)
-          .single();
+          .maybeSingle();
 
         loadData(allRows, uploadId, session?.file_name || 'Database');
       }
