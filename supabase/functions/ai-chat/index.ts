@@ -3,7 +3,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
 const COLUMN_METADATA = [
@@ -48,7 +48,7 @@ const BUSINESS_CONTEXT = `This is a pharmaceutical company's sales dataset.
 - SKU Desc is most granular; Product Group and Brand Group are higher levels.
 - Therapy Area is a key dimension users frequently filter by.`;
 
-const INSIGHTS_SYSTEM = `You are a senior pharma finance analyst. Analyse the data and produce exactly 4 concise insights. Each insight: 2 sentences max. Cover: (1) overall performance, (2) best/worst therapy areas, (3) margin trends, (4) one notable outlier. Return ONLY a JSON array of 4 strings.`;
+const INSIGHTS_SYSTEM = `You are a senior pharma finance analyst. Analyse the data and produce exactly 4 concise insights. Each insight: 2 sentences max. Cover: (1) overall performance, (2) best/worst therapy areas, (3) margin trends, (4) one notable outlier. Return ONLY a JSON array of 4 strings. No markdown, no code fences, just the JSON array.`;
 
 const CHAT_SYSTEM = `You are a senior pharma data analyst. You have the COMPLETE uploaded dataset pre-aggregated for you.
 
@@ -130,7 +130,6 @@ function buildContext(rows: Record<string, unknown>[]) {
       .sort((a, b) => b.sales - a.sales);
   };
 
-  // Cross-dimension: SKU by therapy area (complete - all combinations)
   const skuByTA = new Map<string, { sales: number; margin: number; cogm: number; count: number }>();
   rows.forEach(r => {
     const ta = String(r.therapy_area || "").trim();
@@ -154,7 +153,6 @@ function buildContext(rows: Record<string, unknown>[]) {
     })
     .sort((a, b) => b.sales - a.sales);
 
-  // Unique dimension values
   const dimCols = ["therapy_area", "product_group", "brand_group", "dosage_form", "scenario", "region", "country", "sbu", "division", "segment", "sales_channel", "acute_chronic"];
   const uniqueValues: Record<string, string[]> = {};
   dimCols.forEach(col => {
@@ -183,9 +181,8 @@ function buildContext(rows: Record<string, unknown>[]) {
   };
 }
 
-// Cache contexts in memory to avoid refetching on every message
 const contextCache = new Map<string, { context: unknown; timestamp: number }>();
-const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+const CACHE_TTL = 5 * 60 * 1000;
 
 async function getContext(uploadId: string) {
   const cached = contextCache.get(uploadId);
@@ -210,22 +207,20 @@ serve(async (req) => {
 
   try {
     const { messages, dataContext, mode, uploadId } = await req.json();
-    const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
-    if (!ANTHROPIC_API_KEY) {
-      return new Response(JSON.stringify({ error: "ANTHROPIC_API_KEY not configured" }), {
+    const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
+    if (!LOVABLE_API_KEY) {
+      return new Response(JSON.stringify({ error: "LOVABLE_API_KEY not configured" }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    // Fetch and cache data
     let context = dataContext;
     if (uploadId) {
       const fetched = await getContext(uploadId);
       if (fetched) context = fetched;
     }
 
-    // Build system prompt - keep it focused
     const contextJson = JSON.stringify(context);
     console.log(`Context JSON size: ${contextJson.length} chars`);
 
@@ -233,31 +228,31 @@ serve(async (req) => {
       ? `${INSIGHTS_SYSTEM}\n\nData:\n${contextJson}`
       : `${CHAT_SYSTEM}\n\nDataset (${context?.total_rows || 0} rows):\n${contextJson}`;
 
-    const anthropicMessages = messages.map((m: { role: string; content: string }) => ({
-      role: m.role === "assistant" ? "assistant" : "user",
-      content: m.content,
-    }));
+    const gatewayMessages = [
+      { role: "system", content: systemPrompt },
+      ...messages.map((m: { role: string; content: string }) => ({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content: m.content,
+      })),
+    ];
 
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
+    const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
       method: "POST",
       headers: {
+        "Authorization": `Bearer ${LOVABLE_API_KEY}`,
         "Content-Type": "application/json",
-        "x-api-key": ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 4096,
-        system: systemPrompt,
-        messages: anthropicMessages,
+        model: "google/gemini-2.5-flash",
+        messages: gatewayMessages,
+        stream: false,
       }),
     });
 
     if (!response.ok) {
       const errorText = await response.text();
-      console.error("Anthropic error:", response.status, errorText);
+      console.error("AI Gateway error:", response.status, errorText);
 
-      // Handle rate limits gracefully
       if (response.status === 429) {
         return new Response(JSON.stringify({ 
           error: "The AI service is temporarily busy. Please wait a moment and try again.",
@@ -268,18 +263,24 @@ serve(async (req) => {
         });
       }
 
-      return new Response(JSON.stringify({ error: `API error: ${response.status}` }), {
+      if (response.status === 402) {
+        return new Response(JSON.stringify({ 
+          error: "AI credits exhausted. Please add funds in Settings > Workspace > Usage.",
+          retryable: false 
+        }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      return new Response(JSON.stringify({ error: `AI service error: ${response.status}` }), {
         status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
     const result = await response.json();
-    const content = result.content?.[0]?.text || "";
-
-    if (result.stop_reason === "max_tokens") {
-      console.warn("Response was truncated due to max_tokens");
-    }
+    const content = result.choices?.[0]?.message?.content || "";
 
     return new Response(JSON.stringify({ response: content }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },

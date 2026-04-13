@@ -47,7 +47,12 @@ export const AIChatPanel = ({ open, onClose, data, filters, uploadId }: AIChatPa
       if (result.error) {
         console.warn('Insights unavailable:', result.error);
       } else {
-        const parsed = typeof result.response === 'string' ? JSON.parse(result.response) : result.response;
+        let raw = result.response;
+        // Strip markdown code fences if present
+        if (typeof raw === 'string') {
+          raw = raw.replace(/^```(?:json)?\s*\n?/i, '').replace(/\n?```\s*$/i, '').trim();
+        }
+        const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
         if (Array.isArray(parsed)) setInsights(parsed);
       }
     } catch (err) {
