@@ -14,6 +14,7 @@ interface AIChatPanelProps {
   onClose: () => void;
   data: ProductRow[];
   filters: Filters;
+  uploadId: string | null;
 }
 
 export const AIChatPanel = ({ open, onClose, data, filters }: AIChatPanelProps) => {
