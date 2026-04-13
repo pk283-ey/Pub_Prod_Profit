@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { X } from 'lucide-react';
 import { Filters } from '@/lib/types';
 
@@ -162,4 +163,3 @@ const FilterDropdown = ({
   );
 };
 
-import { useState } from 'react';
