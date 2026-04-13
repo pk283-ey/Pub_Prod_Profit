@@ -69,7 +69,14 @@ export const AIChatPanel = ({ open, onClose, data, filters, uploadId }: AIChatPa
         },
       });
       if (error) throw error;
-      setMessages([...newMessages, { role: 'assistant', content: result.response }]);
+      if (result.error) {
+        const errorMsg = result.retryable
+          ? `⏳ ${result.error}`
+          : `❌ ${result.error}`;
+        setMessages([...newMessages, { role: 'assistant', content: errorMsg }]);
+      } else {
+        setMessages([...newMessages, { role: 'assistant', content: result.response }]);
+      }
     } catch (err: any) {
       setMessages([...newMessages, { role: 'assistant', content: `Error: ${err.message || 'Failed to get response'}` }]);
     }
