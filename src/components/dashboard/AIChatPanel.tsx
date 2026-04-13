@@ -17,7 +17,7 @@ interface AIChatPanelProps {
   uploadId: string | null;
 }
 
-export const AIChatPanel = ({ open, onClose, data, filters }: AIChatPanelProps) => {
+export const AIChatPanel = ({ open, onClose, data, filters, uploadId }: AIChatPanelProps) => {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -113,6 +113,7 @@ export const AIChatPanel = ({ open, onClose, data, filters }: AIChatPanelProps) 
           messages: [{ role: 'user', content: 'Generate auto-insights' }],
           dataContext: ctx,
           mode: 'insights',
+          uploadId,
         },
       });
       if (error) throw error;
@@ -139,6 +140,7 @@ export const AIChatPanel = ({ open, onClose, data, filters }: AIChatPanelProps) 
           messages: newMessages,
           dataContext: ctx,
           mode: 'chat',
+          uploadId,
         },
       });
       if (error) throw error;
