@@ -140,7 +140,11 @@ export const AIChatPanel = ({ open, onClose, data, filters, uploadId }: AIChatPa
                   : 'border border-border bg-card text-foreground'
               }`}>
                 {msg.role === 'assistant' ? (
-                  <div className="prose prose-sm max-w-none dark:prose-invert prose-table:text-xs prose-th:px-2 prose-th:py-1 prose-td:px-2 prose-td:py-1 prose-table:border prose-th:border prose-td:border prose-th:bg-muted">
+                  <div className="prose prose-sm max-w-none dark:prose-invert overflow-x-auto
+                    [&_table]:w-full [&_table]:border-collapse [&_table]:text-xs [&_table]:my-2
+                    [&_th]:border [&_th]:border-border [&_th]:bg-muted [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold
+                    [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1.5
+                    [&_tr:nth-child(even)]:bg-muted/30">
                     <ReactMarkdown>{msg.content}</ReactMarkdown>
                   </div>
                 ) : (
