@@ -104,7 +104,7 @@ export const TopBottomNChart = ({ data, filters }: TopBottomNChartProps) => {
           <XAxis dataKey="name" tick={{ fontSize: 11 }} angle={-45} textAnchor="end" height={80} stroke="hsl(215,16%,47%)" />
           <YAxis yAxisId="left" tickFormatter={formatAxis} tick={{ fontSize: 12 }} stroke="hsl(215,16%,47%)" />
           <YAxis yAxisId="right" orientation="right" tickFormatter={(v: number) => `${v.toFixed(0)}%`} tick={{ fontSize: 12 }} stroke="hsl(215,16%,47%)" />
-          <Tooltip formatter={(v: number, name: string) => name === 'sales' ? formatMoney(v) : formatPct(v)} />
+          <Tooltip formatter={(v: number, name: string) => name === 'Net Sales' ? formatMoney(v) : formatPct(v)} />
           <Bar yAxisId="left" dataKey="sales" fill="#0F6FBF" radius={[4, 4, 0, 0]} name="Net Sales" />
           <Line yAxisId="right" type="monotone" dataKey="margin_pct" stroke="#10B981" strokeWidth={2} strokeDasharray="5 5" dot={{ r: 4, fill: '#10B981' }} name="Margin %" />
           <Legend />
