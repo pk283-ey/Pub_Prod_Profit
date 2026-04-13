@@ -8,23 +8,18 @@ const corsHeaders = {
 
 const INSIGHTS_SYSTEM = `You are a senior pharma finance analyst. Analyse the following aggregated sales and margin data and produce exactly 4 concise insights. Each insight must be 2 sentences maximum. Cover: (1) overall performance vs budget, (2) best and worst performing therapy areas or dosage forms, (3) margin trend month-on-month, (4) one notable outlier or risk. Return ONLY a JSON array of 4 strings. No markdown, no preamble, no explanation.`;
 
-const CHAT_SYSTEM = `You are a senior pharma finance analyst assistant embedded in a product profitability dashboard.
+const CHAT_SYSTEM = `You are a senior pharma data analyst assistant. You have FULL access to the user's uploaded Excel dataset stored in the database.
 
-You have FULL access to the user's uploaded data stored in the database. The data context provided includes:
-- "columns": the full list of column names from the uploaded Excel file
-- "total_rows": total number of data rows
-- "unique_dimension_values": all unique values for key dimension columns (therapy areas, products, regions, SBUs, etc.)
-- "aggregated_kpis": total sales, margin, budget achievement
-- "top_therapy_areas": top performing therapy areas by sales
-- "month_trend": month-by-month sales and margin data
-- "sample_rows": a sample of raw data rows showing actual values and structure
-- "all_data_summary": aggregated breakdowns by key dimensions with row counts, total sales, and margin
-
-When asked about columns, data structure, or what data you have access to, refer to the "columns" field — these are the exact columns from the uploaded Excel.
-When asked about specific products, therapy areas, brands, etc., use the "unique_dimension_values" and "all_data_summary" fields.
-Answer questions accurately using the data context provided. For forecasting questions, extrapolate from visible month-on-month trends.
-If asked something truly outside the data scope, say so clearly — never fabricate numbers.
-Format multi-part answers with short bullet points.`;
+IMPORTANT RULES:
+- You have access to ALL rows and ALL columns from the uploaded Excel file.
+- The "full_data" field contains EVERY row from the dataset. Use it to answer ANY question accurately.
+- When asked about columns, list the exact column names from the "columns" field.
+- When asked for Top/Bottom N, compute from the full_data array — do NOT guess or approximate.
+- Format responses as concise bullet points, not paragraphs.
+- Include markdown tables when showing ranked data, comparisons, or multi-column results.
+- Never say you don't have access to the data — you have the complete dataset.
+- Never fabricate numbers — compute them from the data provided.
+- If the dataset is too large and provided as aggregated summaries, use those summaries.`;
 
 async function fetchAllData(uploadId: string) {
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -52,49 +47,67 @@ async function fetchAllData(uploadId: string) {
   return allRows;
 }
 
-function buildServerContext(rows: Record<string, unknown>[]) {
+function buildContext(rows: Record<string, unknown>[]) {
   if (!rows.length) return { total_rows: 0, columns: [] };
 
-  const columns = Object.keys(rows[0]).filter(c => c !== "id" && c !== "uploaded_at");
+  const skipCols = new Set(["id", "uploaded_at", "upload_id"]);
+  const columns = Object.keys(rows[0]).filter(c => !skipCols.has(c));
 
-  // Unique dimension values
+  const numVal = (r: Record<string, unknown>, k: string) => Number(r[k]) || 0;
+
+  // For datasets <= 5000 rows, send all data; otherwise send aggregations
+  if (rows.length <= 5000) {
+    // Send full data with only relevant columns
+    const fullData = rows.map(r => {
+      const obj: Record<string, unknown> = {};
+      columns.forEach(c => { obj[c] = r[c]; });
+      return obj;
+    });
+    return { total_rows: rows.length, columns, full_data: fullData };
+  }
+
+  // For large datasets, send comprehensive aggregations
   const dimCols = ["therapy_area", "product_group", "brand_group", "dosage_form", "scenario", "region", "country", "sbu", "division", "segment", "sales_channel", "platform", "acute_chronic", "sku_desc", "api_name", "manufacturing_source"];
   const uniqueValues: Record<string, string[]> = {};
   dimCols.forEach(col => {
     const vals = [...new Set(rows.map(r => r[col] as string).filter(Boolean))];
-    if (vals.length > 0) uniqueValues[col] = vals.slice(0, 50);
+    if (vals.length > 0) uniqueValues[col] = vals;
   });
 
-  // KPIs
-  const numVal = (r: Record<string, unknown>, k: string) => Number(r[k]) || 0;
-  const totalSales = rows.reduce((s, r) => s + numVal(r, "sales"), 0);
-  const totalMargin = rows.reduce((s, r) => s + numVal(r, "margin"), 0);
-  const budgetRows = rows.filter(r => r.scenario === "Budgeted");
-  const budgetSales = budgetRows.reduce((s, r) => s + numVal(r, "sales"), 0);
+  // Aggregations by key dimensions
+  const aggregate = (dimCol: string) => {
+    const map = new Map<string, { sales: number; margin: number; cogm: number; volume: number; count: number }>();
+    rows.forEach(r => {
+      const key = (r[dimCol] as string) || "(blank)";
+      const ex = map.get(key) || { sales: 0, margin: 0, cogm: 0, volume: 0, count: 0 };
+      ex.sales += numVal(r, "sales");
+      ex.margin += numVal(r, "margin");
+      ex.cogm += numVal(r, "cogm");
+      ex.volume += numVal(r, "sales_volume");
+      ex.count++;
+      map.set(key, ex);
+    });
+    return Array.from(map.entries())
+      .map(([name, v]) => ({ name, sales: Math.round(v.sales), margin: Math.round(v.margin), cogm: Math.round(v.cogm), volume: Math.round(v.volume), rows: v.count, margin_pct: v.sales ? Math.round((v.margin / v.sales) * 10000) / 100 : 0 }))
+      .sort((a, b) => b.sales - a.sales);
+  };
 
-  // Therapy area breakdown
-  const taMap = new Map<string, { sales: number; margin: number; count: number }>();
+  // Cross-dimension: SKU by therapy area
+  const skuByTA = new Map<string, { sales: number; margin: number; count: number }>();
   rows.forEach(r => {
-    const ta = r.therapy_area as string;
-    if (!ta) return;
-    const ex = taMap.get(ta) || { sales: 0, margin: 0, count: 0 };
+    const key = `${r.therapy_area || "?"}|||${r.sku_desc || "?"}`;
+    const ex = skuByTA.get(key) || { sales: 0, margin: 0, count: 0 };
     ex.sales += numVal(r, "sales");
     ex.margin += numVal(r, "margin");
     ex.count++;
-    taMap.set(ta, ex);
+    skuByTA.set(key, ex);
   });
-
-  // Product group breakdown
-  const pgMap = new Map<string, { sales: number; margin: number; count: number }>();
-  rows.forEach(r => {
-    const pg = r.product_group as string;
-    if (!pg) return;
-    const ex = pgMap.get(pg) || { sales: 0, margin: 0, count: 0 };
-    ex.sales += numVal(r, "sales");
-    ex.margin += numVal(r, "margin");
-    ex.count++;
-    pgMap.set(pg, ex);
-  });
+  const skuByTAList = Array.from(skuByTA.entries())
+    .map(([key, v]) => {
+      const [ta, sku] = key.split("|||");
+      return { therapy_area: ta, sku_desc: sku, sales: Math.round(v.sales), margin: Math.round(v.margin), margin_pct: v.sales ? Math.round((v.margin / v.sales) * 10000) / 100 : 0 };
+    })
+    .sort((a, b) => b.sales - a.sales);
 
   // Month trend
   const monthMap = new Map<string, { sales: number; margin: number }>();
@@ -107,32 +120,27 @@ function buildServerContext(rows: Record<string, unknown>[]) {
     monthMap.set(m, ex);
   });
 
-  const toSorted = (map: Map<string, { sales: number; margin: number; count?: number }>) =>
-    Array.from(map.entries())
-      .map(([name, v]) => ({ name, sales: Math.round(v.sales), margin: Math.round(v.margin), margin_pct: v.sales ? Math.round((v.margin / v.sales) * 10000) / 100 : 0, rows: (v as any).count || undefined }))
-      .sort((a, b) => b.sales - a.sales);
-
   return {
     total_rows: rows.length,
     columns,
-    aggregated_kpis: {
-      total_sales: Math.round(totalSales),
-      total_margin: Math.round(totalMargin),
-      margin_pct: totalSales ? Math.round((totalMargin / totalSales) * 10000) / 100 : 0,
-      budget_sales: Math.round(budgetSales),
-      budget_achievement_pct: budgetSales ? Math.round((totalSales / budgetSales) * 10000) / 100 : 0,
+    unique_dimension_values: uniqueValues,
+    aggregations: {
+      by_therapy_area: aggregate("therapy_area"),
+      by_product_group: aggregate("product_group"),
+      by_sku_desc: aggregate("sku_desc"),
+      by_brand_group: aggregate("brand_group"),
+      by_region: aggregate("region"),
+      by_country: aggregate("country"),
+      by_dosage_form: aggregate("dosage_form"),
+      by_sbu: aggregate("sbu"),
+      by_scenario: aggregate("scenario"),
     },
-    top_therapy_areas: toSorted(taMap),
-    all_data_summary: {
-      by_therapy_area: toSorted(taMap),
-      by_product_group: toSorted(pgMap),
-    },
+    sku_by_therapy_area: skuByTAList.slice(0, 200),
     month_trend: Array.from(monthMap.entries()).map(([m, v]) => ({
       month: m, sales: Math.round(v.sales), margin: Math.round(v.margin),
       margin_pct: v.sales ? Math.round((v.margin / v.sales) * 10000) / 100 : 0,
     })),
-    unique_dimension_values: uniqueValues,
-    sample_rows: rows.slice(0, 5),
+    sample_rows: rows.slice(0, 10),
   };
 }
 
@@ -143,20 +151,20 @@ serve(async (req) => {
 
   try {
     const { messages, dataContext, mode, uploadId } = await req.json();
-    const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY");
-    if (!ANTHROPIC_API_KEY) {
-      return new Response(JSON.stringify({ error: "ANTHROPIC_API_KEY not configured" }), {
+    const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
+    if (!LOVABLE_API_KEY) {
+      return new Response(JSON.stringify({ error: "LOVABLE_API_KEY not configured" }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
-    // If uploadId provided, fetch full data from DB; otherwise use client-provided context
+    // Fetch full data from DB
     let context = dataContext;
     if (uploadId) {
       const rows = await fetchAllData(uploadId);
       if (rows.length > 0) {
-        context = buildServerContext(rows);
+        context = buildContext(rows);
       }
     }
 
@@ -164,37 +172,44 @@ serve(async (req) => {
       ? `${INSIGHTS_SYSTEM}\n\nData context:\n${JSON.stringify(context)}`
       : `${CHAT_SYSTEM}\n\nData context:\n${JSON.stringify(context)}`;
 
-    const anthropicMessages = messages.map((m: { role: string; content: string }) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    const apiMessages = [
+      { role: "system", content: systemPrompt },
+      ...messages.map((m: { role: string; content: string }) => ({
+        role: m.role,
+        content: m.content,
+      })),
+    ];
 
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
+    const response = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-api-key": ANTHROPIC_API_KEY,
-        "anthropic-version": "2023-06-01",
+        Authorization: `Bearer ${LOVABLE_API_KEY}`,
       },
       body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 1024,
-        system: systemPrompt,
-        messages: anthropicMessages,
+        model: "google/gemini-2.5-flash",
+        messages: apiMessages,
+        max_tokens: 2048,
       }),
     });
 
     if (!response.ok) {
       const errorText = await response.text();
-      console.error("Anthropic API error:", response.status, errorText);
-      
+      console.error("AI gateway error:", response.status, errorText);
+
       if (response.status === 429) {
         return new Response(JSON.stringify({ error: "Rate limited. Please try again in a moment." }), {
           status: 429,
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
       }
-      
+      if (response.status === 402) {
+        return new Response(JSON.stringify({ error: "AI credits exhausted. Please add funds." }), {
+          status: 402,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       return new Response(JSON.stringify({ error: `API error: ${response.status}` }), {
         status: 500,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -202,7 +217,7 @@ serve(async (req) => {
     }
 
     const result = await response.json();
-    const content = result.content?.[0]?.text || "";
+    const content = result.choices?.[0]?.message?.content || "";
 
     return new Response(JSON.stringify({ response: content }), {
       headers: { ...corsHeaders, "Content-Type": "application/json" },
