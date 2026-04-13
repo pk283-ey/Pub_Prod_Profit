@@ -107,7 +107,7 @@ export const MonthwiseTrend = ({ allData, fiscalYear, currentMonth }: MonthwiseT
             <Tooltip formatter={(v: number) => formatMoney(v)} />
             <Area yAxisId="left" type="monotone" dataKey="sales" fill="#0F6FBF" fillOpacity={0.15} stroke="#0F6FBF" strokeWidth={2} name="Sales" />
             <Area yAxisId="right" type="monotone" dataKey="margin" fill="#10B981" fillOpacity={0.15} stroke="#10B981" strokeWidth={2} name="Margin" />
-            {currentMonth && <ReferenceLine x={currentMonth} stroke="#0F6FBF" strokeDasharray="3 3" label={{ value: 'Current', fill: '#0F6FBF', fontSize: 10 }} />}
+            {currentMonth && <ReferenceLine yAxisId="left" x={currentMonth} stroke="#0F6FBF" strokeDasharray="3 3" label={{ value: 'Current', fill: '#0F6FBF', fontSize: 10 }} />}
             <Legend />
           </ComposedChart>
         )}
