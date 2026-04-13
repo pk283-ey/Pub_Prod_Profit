@@ -25,6 +25,9 @@ export const AIChatPanel = ({ open, onClose, data, filters }: AIChatPanelProps) 
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const buildContext = useCallback(() => {
+    // Provide column names from the raw data
+    const columnNames = data.length > 0 ? Object.keys(data[0]) : [];
+
     const totalSales = data.reduce((s, r) => s + (r.sales || 0), 0);
     const totalMargin = data.reduce((s, r) => s + (r.margin || 0), 0);
     const budgetRows = data.filter(r => r.scenario === 'Budgeted');
@@ -54,7 +57,24 @@ export const AIChatPanel = ({ open, onClose, data, filters }: AIChatPanelProps) 
       monthMap.set(r.month_name, ex);
     });
 
+    // Unique dimension values for context
+    const uniqueValues: Record<string, string[]> = {};
+    const dimensionCols = ['therapy_area', 'product_group', 'brand_group', 'dosage_form', 'scenario', 'region', 'country', 'sbu', 'division', 'segment', 'sales_channel', 'platform', 'acute_chronic'];
+    dimensionCols.forEach(col => {
+      const vals = [...new Set(data.map(r => (r as any)[col]).filter(Boolean))];
+      if (vals.length > 0) uniqueValues[col] = vals.slice(0, 30);
+    });
+
+    // Sample rows (first 10) for granular data access
+    const sampleRows = data.slice(0, 10).map(r => {
+      const row: Record<string, any> = {};
+      columnNames.forEach(col => { row[col] = (r as any)[col]; });
+      return row;
+    });
+
     return {
+      total_rows: data.length,
+      columns: columnNames,
       filters_applied: filters,
       kpis: {
         total_sales: Math.round(totalSales * 100) / 100,
@@ -70,6 +90,8 @@ export const AIChatPanel = ({ open, onClose, data, filters }: AIChatPanelProps) 
         margin: Math.round(v.margin),
         margin_pct: v.sales ? Math.round((v.margin / v.sales) * 10000) / 100 : 0,
       })),
+      unique_dimension_values: uniqueValues,
+      sample_rows: sampleRows,
     };
   }, [data, filters]);
 
