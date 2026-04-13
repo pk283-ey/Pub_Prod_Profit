@@ -66,11 +66,18 @@ export const parseExcelFile = (file: File): Promise<ParseResult> => {
         const sheet = workbook.Sheets[sheetName];
         const rawRows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet);
 
+        // Build case-insensitive lookup (trimmed, collapsed whitespace)
+        const normalise = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
+        const ciMap = new Map<string, string>();
+        for (const [excelCol, dbCol] of Object.entries(COLUMN_MAP)) {
+          ciMap.set(normalise(excelCol), dbCol);
+        }
+
         // Map columns
         const mappedRows = rawRows.map(row => {
           const mapped: Record<string, unknown> = {};
           for (const [key, value] of Object.entries(row)) {
-            const dbCol = COLUMN_MAP[key];
+            const dbCol = ciMap.get(normalise(key));
             if (dbCol) {
               mapped[dbCol] = value;
             }
