@@ -1,73 +1,104 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
-import {
-  buildColumnsCatalogAnswer,
-  buildColumnsUsedAnswer,
-  buildDeterministicInsights,
-  buildPlannerContext,
-  buildPlannerSystemPrompt,
-  executeQueryPlan,
-  formatExecutionResult,
-  isColumnReferenceQuestion,
-  isListColumnsQuestion,
-  type ChatMessage,
-  type DataRow,
-  type PlannerContext,
-  type QueryPlan,
-  PLANNABLE_FILTER_COLUMNS,
-  PLANNABLE_GROUP_COLUMNS,
-  PLANNABLE_METRICS,
-} from "./analytics.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
 const AI_GATEWAY_URL = "https://ai.gateway.lovable.dev/v1/chat/completions";
-const AI_MODEL = "google/gemini-3-flash-preview";
-const CACHE_TTL = 5 * 60 * 1000;
+const AI_MODEL = "google/gemini-2.5-flash";
 
-const datasetCache = new Map<string, { rows: DataRow[]; plannerContext: PlannerContext; timestamp: number }>();
+const TABLE_SCHEMA = `
+Table: public.product_data
+Columns:
+  -- Organizational --
+  source_name TEXT, data_source TEXT, reported_sbu TEXT, sbu TEXT (Strategic Business Unit),
+  region TEXT, country TEXT, sales_entity TEXT, currency TEXT
+  -- Product --
+  sku_code TEXT (unique product ID), sku_desc TEXT (full product name),
+  local_code_ndc TEXT, division TEXT, product_group TEXT, brand_group TEXT,
+  therapy_area TEXT (e.g. Inhalation, Oncology, Derma), manufacturing_source TEXT,
+  strength_mg TEXT, api_name TEXT (Active Pharmaceutical Ingredient), dosage_form TEXT
+  -- Classification --
+  tag_category TEXT, platform TEXT, packsize TEXT, packtype TEXT,
+  npl_inline TEXT, launch_year_date TEXT, acute_chronic TEXT,
+  copa_division TEXT, segment TEXT, sales_channel TEXT
+  -- Time --
+  scenario TEXT (Actuals | Budgeted | Latest Estimate),
+  month_text TEXT (e.g. Jan-24), month_name TEXT (e.g. January),
+  month_num INT (1-12), year INT, fiscal_year INT, fiscal_quarter TEXT (FQ1-FQ4)
+  -- Metrics (always SUM when aggregating) --
+  sales NUMERIC (net sales revenue), cogm NUMERIC (cost of goods manufactured),
+  margin NUMERIC (= sales - cogm), sales_volume NUMERIC (units sold)
+  -- System --
+  id BIGINT PK, upload_id UUID (session scope), uploaded_at TIMESTAMPTZ
 
-async function fetchAllData(uploadId: string): Promise<DataRow[]> {
-  const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-  const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-  const sb = createClient(supabaseUrl, supabaseKey);
+Known distinct values:
+  therapy_area: Antibiotic, Cardiovascular, Derma, Hormone, Inhalation, Injectables, Ophthalmics, Opioid Induced Constipation, Oral Solids/Liquids, Osteoarthritis
+  scenario: Actuals, Budgeted, Latest Estimate
+  sbu: US
 
-  const allRows: DataRow[] = [];
-  let from = 0;
-  const pageSize = 1000;
+Business rules:
+  - Each row = one product-month-scenario combination
+  - Margin % = (margin / NULLIF(sales, 0)) * 100
+  - Default to scenario = 'Actuals' unless user specifies otherwise
+  - SKU Desc is the most granular product level
+`;
 
-  while (true) {
-    const { data: chunk, error } = await sb
-      .from("product_data")
-      .select("*")
-      .eq("upload_id", uploadId)
-      .range(from, from + pageSize - 1);
+function buildSqlSystemPrompt(uploadId: string): string {
+  return `You are a SQL query generator for a pharmaceutical sales database.
 
-    if (error) { console.error("DB error:", error); break; }
-    if (chunk) allRows.push(...chunk);
-    if (!chunk || chunk.length < pageSize) break;
-    from += pageSize;
-  }
+${TABLE_SCHEMA}
 
-  return allRows;
+CRITICAL RULES:
+1. Output ONLY a single PostgreSQL SELECT query. No explanation, no markdown, no code fences.
+2. ALWAYS include: WHERE upload_id = '${uploadId}'
+3. For aggregations, always use SUM() for sales, margin, cogm, sales_volume.
+4. Use GROUP BY when aggregating across dimensions.
+5. Use ORDER BY to sort results meaningfully (e.g. DESC for top-N, ASC for bottom-N).
+6. Add LIMIT (max 200) for ranked queries.
+7. For "top N" questions default to N=10 if not specified.
+8. For margin %, compute: ROUND((SUM(margin) / NULLIF(SUM(sales), 0)) * 100, 2) AS margin_pct
+9. Column names in output should be human-readable using AS aliases.
+10. Text comparisons should be case-insensitive: use ILIKE or lower().
+11. If the user asks about "products", use sku_desc. If "product group", use product_group.
+12. Default to scenario = 'Actuals' unless user mentions budget/budgeted/latest estimate.`;
 }
 
-async function getDataset(uploadId: string) {
-  const cached = datasetCache.get(uploadId);
-  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
-    console.log(`Using cached dataset for ${uploadId}`);
-    return cached;
+const FORMAT_SYSTEM_PROMPT = `You are a data analyst presenting query results.
+Format the data as a concise answer with:
+- A brief one-line summary
+- A markdown table if there are multiple rows
+- Key numbers in bold
+Do NOT add any data that is not in the results. Do NOT estimate or approximate.
+If results are empty, say "No data found for this query."
+Keep the response under 500 words.`;
+
+function validateSql(sql: string): { valid: boolean; error?: string } {
+  const normalized = sql.trim().replace(/\s+/g, " ").toLowerCase();
+
+  if (!normalized.startsWith("select ")) {
+    return { valid: false, error: "Only SELECT queries are allowed." };
   }
 
-  const rows = await fetchAllData(uploadId);
-  console.log(`Fetched ${rows.length} rows for upload ${uploadId}`);
-  const plannerContext = buildPlannerContext(rows);
-  const dataset = { rows, plannerContext, timestamp: Date.now() };
-  datasetCache.set(uploadId, dataset);
-  return dataset;
+  const forbidden = /\b(insert|update|delete|drop|alter|truncate|create|grant|revoke|execute|copy)\b/i;
+  if (forbidden.test(normalized)) {
+    return { valid: false, error: "Query contains forbidden operations." };
+  }
+
+  // Must reference product_data
+  if (!normalized.includes("product_data")) {
+    return { valid: false, error: "Query must reference the product_data table." };
+  }
+
+  // Block other tables/schemas
+  if (/\b(upload_sessions|auth\.|storage\.|pg_catalog|information_schema)\b/i.test(normalized)) {
+    return { valid: false, error: "Query references forbidden tables." };
+  }
+
+  return { valid: true };
 }
 
 function jsonResponse(body: Record<string, unknown>, status = 200) {
@@ -77,137 +108,109 @@ function jsonResponse(body: Record<string, unknown>, status = 200) {
   });
 }
 
-function buildPlanTool() {
-  return [{
-    type: "function",
-    function: {
-      name: "plan_dataset_query",
-      description: "Plan the exact dataset calculation needed to answer the user's question.",
-      parameters: {
-        type: "object",
-        additionalProperties: false,
-        properties: {
-          action: { type: "string", enum: ["aggregate", "rank", "list_columns", "clarify", "unsupported"] },
-          metric: { type: "string", enum: [...PLANNABLE_METRICS] },
-          group_by: { type: "array", items: { type: "string", enum: [...PLANNABLE_GROUP_COLUMNS] } },
-          filters: {
-            type: "array",
-            items: {
-              type: "object",
-              additionalProperties: false,
-              properties: {
-                column: { type: "string", enum: [...PLANNABLE_FILTER_COLUMNS] },
-                values: { type: "array", items: { type: "string" } },
-              },
-              required: ["column", "values"],
-            },
-          },
-          sort_direction: { type: "string", enum: ["asc", "desc"] },
-          limit: { type: "integer", minimum: 1, maximum: 50 },
-          clarification: { type: "string" },
-        },
-        required: ["action"],
-      },
-    },
-  }];
-}
-
-function sanitizePlan(rawPlan: Record<string, unknown>): QueryPlan {
-  const allowedActions = new Set(["aggregate", "rank", "list_columns", "clarify", "unsupported"]);
-  const allowedMetrics = new Set<string>(PLANNABLE_METRICS);
-  const allowedGroupColumns = new Set<string>(PLANNABLE_GROUP_COLUMNS);
-  const allowedFilterColumns = new Set<string>(PLANNABLE_FILTER_COLUMNS);
-
-  const action = typeof rawPlan.action === "string" && allowedActions.has(rawPlan.action)
-    ? rawPlan.action
-    : "unsupported";
-  const metric = typeof rawPlan.metric === "string" && allowedMetrics.has(rawPlan.metric)
-    ? rawPlan.metric as QueryPlan["metric"]
-    : undefined;
-  const group_by = Array.isArray(rawPlan.group_by)
-    ? rawPlan.group_by.filter((column): column is string => typeof column === "string" && allowedGroupColumns.has(column))
-    : undefined;
-  const filters = Array.isArray(rawPlan.filters)
-    ? rawPlan.filters
-        .filter((filter): filter is { column: string; values: string[] } => {
-          if (!filter || typeof filter !== "object") return false;
-          const column = (filter as { column?: unknown }).column;
-          const values = (filter as { values?: unknown }).values;
-          return typeof column === "string"
-            && allowedFilterColumns.has(column)
-            && Array.isArray(values)
-            && values.every((value) => typeof value === "string" && value.trim().length > 0);
-        })
-        .map((filter) => ({ column: filter.column, values: filter.values.map((value) => value.trim()) }))
-    : undefined;
-  const sort_direction = rawPlan.sort_direction === "asc" || rawPlan.sort_direction === "desc"
-    ? rawPlan.sort_direction
-    : undefined;
-  const limit = typeof rawPlan.limit === "number" && Number.isFinite(rawPlan.limit)
-    ? Math.max(1, Math.min(50, Math.round(rawPlan.limit)))
-    : undefined;
-  const clarification = typeof rawPlan.clarification === "string"
-    ? rawPlan.clarification.trim()
-    : undefined;
-
-  if ((action === "aggregate" || action === "rank") && !metric) {
-    return { action: "clarify", clarification: "- Please specify whether you want sales, margin, COGM, sales volume, or margin %." };
-  }
-
-  return { action, metric, group_by, filters, sort_direction, limit, clarification };
-}
-
-async function planQuestion(question: string, plannerContext: PlannerContext, apiKey: string): Promise<QueryPlan> {
+async function callLLM(
+  apiKey: string,
+  systemPrompt: string,
+  userMessage: string,
+  temperature = 0
+): Promise<string> {
   const response = await fetch(AI_GATEWAY_URL, {
     method: "POST",
     headers: {
-      "Authorization": `Bearer ${apiKey}`,
+      Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json",
     },
     body: JSON.stringify({
       model: AI_MODEL,
-      temperature: 0,
+      temperature,
       stream: false,
       messages: [
-        { role: "system", content: buildPlannerSystemPrompt(plannerContext) },
-        { role: "user", content: question },
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userMessage },
       ],
-      tools: buildPlanTool(),
-      tool_choice: { type: "function", function: { name: "plan_dataset_query" } },
     }),
   });
 
   if (!response.ok) {
     const errorText = await response.text();
-    console.error("AI planner error:", response.status, errorText);
+    console.error("AI error:", response.status, errorText);
     if (response.status === 429) throw new Error("RATE_LIMIT");
     if (response.status === 402) throw new Error("CREDITS_EXHAUSTED");
-    throw new Error(`AI planner error: ${response.status}`);
+    throw new Error(`AI error: ${response.status}`);
   }
 
   const result = await response.json();
-  const rawArguments = result.choices?.[0]?.message?.tool_calls?.[0]?.function?.arguments;
+  return result.choices?.[0]?.message?.content?.trim() || "";
+}
 
-  if (!rawArguments) {
-    console.warn("Planner returned no tool call", result);
-    return { action: "unsupported" };
-  }
+async function executeQuery(sql: string): Promise<{ rows: Record<string, unknown>[]; error?: string }> {
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+  const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+  const sb = createClient(supabaseUrl, supabaseKey);
 
   try {
-    return sanitizePlan(JSON.parse(rawArguments));
-  } catch (error) {
-    console.error("Failed to parse planner arguments", rawArguments, error);
-    return { action: "unsupported" };
+    const { data, error } = await sb.rpc("execute_readonly_query", { query_text: sql });
+    if (error) {
+      console.error("RPC error:", error);
+      return { rows: [], error: error.message };
+    }
+    return { rows: Array.isArray(data) ? data : [] };
+  } catch (e) {
+    console.error("Query execution error:", e);
+    return { rows: [], error: e instanceof Error ? e.message : "Unknown error" };
   }
 }
 
-function getLatestUserQuestion(messages: ChatMessage[]) {
-  return [...messages].reverse().find((message) => message.role !== "assistant")?.content?.trim() || "";
+async function generateInsights(uploadId: string): Promise<string[]> {
+  const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+  const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+  const sb = createClient(supabaseUrl, supabaseKey);
+
+  const queries = {
+    overview: `SELECT COUNT(*) as total_rows, COUNT(DISTINCT sku_desc) as products, COUNT(DISTINCT therapy_area) as therapy_areas, ROUND(SUM(sales)::numeric, 0) as total_sales, ROUND(SUM(margin)::numeric, 0) as total_margin FROM product_data WHERE upload_id = '${uploadId}' AND scenario = 'Actuals'`,
+    topTherapy: `SELECT therapy_area, ROUND(SUM(sales)::numeric, 0) as sales FROM product_data WHERE upload_id = '${uploadId}' AND scenario = 'Actuals' AND therapy_area IS NOT NULL GROUP BY therapy_area ORDER BY sales DESC LIMIT 3`,
+    marginOutlier: `SELECT sku_desc, ROUND((SUM(margin) / NULLIF(SUM(sales), 0)) * 100, 1) as margin_pct FROM product_data WHERE upload_id = '${uploadId}' AND scenario = 'Actuals' AND sales IS NOT NULL GROUP BY sku_desc HAVING SUM(sales) > 0 ORDER BY margin_pct ASC LIMIT 1`,
+  };
+
+  const insights: string[] = [];
+
+  try {
+    for (const [key, sql] of Object.entries(queries)) {
+      const { data, error } = await sb.rpc("execute_readonly_query", { query_text: sql });
+      if (error) { console.error(`Insight ${key} error:`, error); continue; }
+      const rows = Array.isArray(data) ? data : [];
+      if (!rows.length) continue;
+
+      if (key === "overview") {
+        const r = rows[0] as Record<string, number>;
+        insights.push(`Dataset has ${r.products} products across ${r.therapy_areas} therapy areas with total Actuals sales of $${(r.total_sales || 0).toLocaleString()} and margin of $${(r.total_margin || 0).toLocaleString()}.`);
+      } else if (key === "topTherapy") {
+        const names = rows.map((r: any) => r.therapy_area).join(", ");
+        insights.push(`Top therapy areas by sales: ${names}.`);
+      } else if (key === "marginOutlier") {
+        const r = rows[0] as Record<string, any>;
+        insights.push(`Lowest margin % SKU: "${r.sku_desc}" at ${r.margin_pct}%.`);
+      }
+    }
+  } catch (e) {
+    console.error("Insights error:", e);
+  }
+
+  if (!insights.length) {
+    insights.push("Upload data and ask questions to get AI-powered insights.");
+  }
+
+  return insights;
 }
 
-function getPreviousUserQuestion(messages: ChatMessage[]) {
-  const userMessages = messages.filter((message) => message.role !== "assistant");
-  return userMessages.length > 1 ? userMessages[userMessages.length - 2].content.trim() : "";
+function cleanSqlResponse(raw: string): string {
+  // Strip markdown code fences if present
+  let sql = raw.trim();
+  sql = sql.replace(/^```(?:sql)?\s*\n?/i, "").replace(/\n?```\s*$/i, "");
+  sql = sql.trim();
+  // Remove trailing semicolons
+  sql = sql.replace(/;\s*$/, "");
+  return sql;
 }
 
 serve(async (req) => {
@@ -217,61 +220,107 @@ serve(async (req) => {
 
   try {
     const { messages = [], mode, uploadId } = await req.json();
+
     if (!uploadId) {
-      return jsonResponse({ error: "Upload session is required for exact dataset answers.", retryable: false });
+      return jsonResponse({ error: "Upload session is required.", retryable: false });
     }
 
-    const { rows, plannerContext } = await getDataset(uploadId);
-    if (!rows.length) {
-      return jsonResponse({ error: "No uploaded rows were found for this session.", retryable: false });
-    }
-
+    // === Auto-insights mode ===
     if (mode === "insights") {
-      return jsonResponse({ response: JSON.stringify(buildDeterministicInsights(rows)) });
+      const insights = await generateInsights(uploadId);
+      return jsonResponse({ response: JSON.stringify(insights) });
     }
 
-    const latestQuestion = getLatestUserQuestion(messages as ChatMessage[]);
+    // === Chat mode ===
+    const latestQuestion = [...messages].reverse().find((m: any) => m.role !== "assistant")?.content?.trim();
     if (!latestQuestion) {
       return jsonResponse({ error: "Please ask a question.", retryable: false });
     }
 
-    if (isListColumnsQuestion(latestQuestion)) {
-      return jsonResponse({ response: buildColumnsCatalogAnswer() });
-    }
-
     const LOVABLE_API_KEY = Deno.env.get("LOVABLE_API_KEY");
     if (!LOVABLE_API_KEY) {
-      return jsonResponse({ error: "LOVABLE_API_KEY not configured", retryable: false }, 500);
+      return jsonResponse({ error: "AI service not configured.", retryable: false }, 500);
     }
 
-    if (isColumnReferenceQuestion(latestQuestion)) {
-      const previousQuestion = getPreviousUserQuestion(messages as ChatMessage[]);
-      if (!previousQuestion) {
-        return jsonResponse({ response: "- Ask an exact dataset question first, then I can list the columns I used." });
-      }
+    // Stage 1: Generate SQL
+    console.log("Generating SQL for:", latestQuestion);
+    const rawSql = await callLLM(LOVABLE_API_KEY, buildSqlSystemPrompt(uploadId), latestQuestion);
+    const sql = cleanSqlResponse(rawSql);
+    console.log("Generated SQL:", sql);
 
-      const previousPlan = await planQuestion(previousQuestion, plannerContext, LOVABLE_API_KEY);
-      return jsonResponse({ response: buildColumnsUsedAnswer(previousPlan, plannerContext) });
-    }
-
-    const plan = await planQuestion(latestQuestion, plannerContext, LOVABLE_API_KEY);
-    const execution = executeQueryPlan(rows, plannerContext, plan);
-    return jsonResponse({ response: formatExecutionResult(plan, execution) });
-  } catch (e) {
-    if (e instanceof Error && e.message === "RATE_LIMIT") {
+    // Validate
+    const validation = validateSql(sql);
+    if (!validation.valid) {
+      console.error("SQL validation failed:", validation.error, "SQL:", sql);
       return jsonResponse({
-        error: "The AI service is temporarily busy. Please wait a moment and try again.",
-        retryable: true,
+        response: `I couldn't generate a valid query for that question. ${validation.error} Please try rephrasing.`,
       });
     }
 
+    // Ensure upload_id filter is present
+    if (!sql.toLowerCase().includes(uploadId.toLowerCase())) {
+      console.error("SQL missing upload_id filter");
+      return jsonResponse({
+        response: "I couldn't scope the query to your data session. Please try again.",
+      });
+    }
+
+    // Stage 2: Execute SQL
+    const { rows, error: queryError } = await executeQuery(sql);
+    if (queryError) {
+      console.error("Query execution error:", queryError);
+      // Retry once with error context
+      const retryPrompt = `The previous SQL query failed with error: "${queryError}". 
+Original question: "${latestQuestion}"
+Failed query: ${sql}
+Please fix the SQL query.`;
+      const retrySql = cleanSqlResponse(await callLLM(LOVABLE_API_KEY, buildSqlSystemPrompt(uploadId), retryPrompt));
+      const retryValidation = validateSql(retrySql);
+      if (retryValidation.valid && retrySql.toLowerCase().includes(uploadId.toLowerCase())) {
+        const retryResult = await executeQuery(retrySql);
+        if (!retryResult.error) {
+          const formatted = await callLLM(
+            LOVABLE_API_KEY,
+            FORMAT_SYSTEM_PROMPT,
+            `Question: ${latestQuestion}\n\nSQL Result (${retryResult.rows.length} rows):\n${JSON.stringify(retryResult.rows, null, 2)}`,
+            0.1
+          );
+          return jsonResponse({ response: formatted });
+        }
+      }
+      return jsonResponse({
+        response: "I had trouble querying the database. Please try rephrasing your question.",
+      });
+    }
+
+    if (!rows.length) {
+      return jsonResponse({
+        response: "No data found for that query. Try broadening your filters or rephrasing the question.",
+      });
+    }
+
+    // Stage 3: Format results
+    const formatted = await callLLM(
+      LOVABLE_API_KEY,
+      FORMAT_SYSTEM_PROMPT,
+      `Question: ${latestQuestion}\n\nSQL Result (${rows.length} rows):\n${JSON.stringify(rows, null, 2)}`,
+      0.1
+    );
+
+    return jsonResponse({ response: formatted });
+  } catch (e) {
+    if (e instanceof Error && e.message === "RATE_LIMIT") {
+      return jsonResponse({
+        error: "AI service is temporarily busy. Please wait a moment and try again.",
+        retryable: true,
+      });
+    }
     if (e instanceof Error && e.message === "CREDITS_EXHAUSTED") {
       return jsonResponse({
         error: "AI credits exhausted. Please add funds in Settings > Workspace > Usage.",
         retryable: false,
       });
     }
-
     console.error("ai-chat error:", e);
     return jsonResponse({ error: e instanceof Error ? e.message : "Unknown error", retryable: false });
   }
