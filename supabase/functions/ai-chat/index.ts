@@ -6,7 +6,6 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-// Column metadata — keeps AI grounded in the real schema
 const COLUMN_METADATA = [
   { column: "sbu", description: "Strategic Business Unit", notes: "Primary org grouping" },
   { column: "region", description: "Geographic region" },
@@ -51,7 +50,7 @@ const BUSINESS_CONTEXT = `This is a pharmaceutical company's sales dataset.
 
 const INSIGHTS_SYSTEM = `You are a senior pharma finance analyst. Analyse the data and produce exactly 4 concise insights. Each insight: 2 sentences max. Cover: (1) overall performance, (2) best/worst therapy areas, (3) margin trends, (4) one notable outlier. Return ONLY a JSON array of 4 strings.`;
 
-const CHAT_SYSTEM = `You are a senior pharma data analyst. You have the COMPLETE uploaded dataset.
+const CHAT_SYSTEM = `You are a senior pharma data analyst. You have the COMPLETE uploaded dataset pre-aggregated for you.
 
 COLUMN REFERENCE:
 ${COLUMN_METADATA.map(c => `- ${c.column}: ${c.description}${c.notes ? ` [${c.notes}]` : ''}`).join('\n')}
@@ -59,17 +58,24 @@ ${COLUMN_METADATA.map(c => `- ${c.column}: ${c.description}${c.notes ? ` [${c.no
 BUSINESS CONTEXT:
 ${BUSINESS_CONTEXT}
 
+DATA YOU HAVE:
+- aggregations.by_sku_desc: ALL SKUs with sales, margin, cogm, volume, margin_pct (sorted by sales DESC)
+- aggregations.by_therapy_area, by_product_group, by_brand_group, by_region, by_country, by_dosage_form, by_sbu, by_scenario, by_sales_channel
+- sku_by_therapy_area: EVERY SKU broken down by therapy area with sales, margin, margin_pct (sorted by sales DESC)
+- unique_dimension_values: all unique values for each dimension column
+- sample_rows: 5 raw rows showing all columns
+
 RULES:
-- You have ALL rows. The data context contains either full_data (all rows) or pre-computed aggregations.
-- For Top/Bottom N queries: compute from the data. Do NOT approximate.
-- When data has aggregations (by_sku_desc, sku_by_therapy_area etc.), use those directly.
+- For "Top N SKU under Therapy Area X": filter sku_by_therapy_area where therapy_area matches, take top N.
+- For "Top N products by sales": use by_sku_desc, take top N.
+- For therapy area totals: use by_therapy_area.
 - Format answers as concise bullet points.
 - Use markdown tables for ranked data or comparisons.
 - Show numbers formatted with commas (e.g. 1,234,567).
 - Calculate Margin% as (margin/sales)*100 when showing profitability.
 - Default to "Actuals" scenario unless user specifies otherwise.
 - NEVER say you don't have access. You have the complete dataset.
-- NEVER fabricate numbers.`;
+- NEVER fabricate numbers. Use only data from the provided aggregations.`;
 
 async function fetchAllData(uploadId: string) {
   const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
@@ -103,17 +109,6 @@ function buildContext(rows: Record<string, unknown>[]) {
   const columns = Object.keys(rows[0]).filter(c => !skipCols.has(c));
   const numVal = (r: Record<string, unknown>, k: string) => Number(r[k]) || 0;
 
-  // For datasets <= 5000 rows, send full data
-  if (rows.length <= 5000) {
-    const fullData = rows.map(r => {
-      const obj: Record<string, unknown> = {};
-      columns.forEach(c => { obj[c] = r[c]; });
-      return obj;
-    });
-    return { total_rows: rows.length, columns, full_data: fullData };
-  }
-
-  // For large datasets, comprehensive aggregations
   const aggregate = (dimCol: string) => {
     const map = new Map<string, { sales: number; margin: number; cogm: number; volume: number; count: number }>();
     rows.forEach(r => {
@@ -135,7 +130,7 @@ function buildContext(rows: Record<string, unknown>[]) {
       .sort((a, b) => b.sales - a.sales);
   };
 
-  // Cross-dimension: SKU by therapy area
+  // Cross-dimension: SKU by therapy area (complete - all combinations)
   const skuByTA = new Map<string, { sales: number; margin: number; cogm: number; count: number }>();
   rows.forEach(r => {
     const ta = String(r.therapy_area || "").trim();
@@ -188,6 +183,26 @@ function buildContext(rows: Record<string, unknown>[]) {
   };
 }
 
+// Cache contexts in memory to avoid refetching on every message
+const contextCache = new Map<string, { context: unknown; timestamp: number }>();
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+
+async function getContext(uploadId: string) {
+  const cached = contextCache.get(uploadId);
+  if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+    console.log(`Using cached context for ${uploadId}`);
+    return cached.context;
+  }
+  const rows = await fetchAllData(uploadId);
+  console.log(`Fetched ${rows.length} rows for upload ${uploadId}`);
+  if (rows.length > 0) {
+    const context = buildContext(rows);
+    contextCache.set(uploadId, { context, timestamp: Date.now() });
+    return context;
+  }
+  return null;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { headers: corsHeaders });
@@ -203,19 +218,20 @@ serve(async (req) => {
       });
     }
 
-    // Fetch full data from DB
+    // Fetch and cache data
     let context = dataContext;
     if (uploadId) {
-      const rows = await fetchAllData(uploadId);
-      console.log(`Fetched ${rows.length} rows for upload ${uploadId}`);
-      if (rows.length > 0) {
-        context = buildContext(rows);
-      }
+      const fetched = await getContext(uploadId);
+      if (fetched) context = fetched;
     }
 
+    // Build system prompt - keep it focused
+    const contextJson = JSON.stringify(context);
+    console.log(`Context JSON size: ${contextJson.length} chars`);
+
     const systemPrompt = mode === "insights"
-      ? `${INSIGHTS_SYSTEM}\n\nData:\n${JSON.stringify(context)}`
-      : `${CHAT_SYSTEM}\n\nDataset (${context?.total_rows || 0} rows):\n${JSON.stringify(context)}`;
+      ? `${INSIGHTS_SYSTEM}\n\nData:\n${contextJson}`
+      : `${CHAT_SYSTEM}\n\nDataset (${context?.total_rows || 0} rows):\n${contextJson}`;
 
     const anthropicMessages = messages.map((m: { role: string; content: string }) => ({
       role: m.role === "assistant" ? "assistant" : "user",
@@ -240,8 +256,20 @@ serve(async (req) => {
     if (!response.ok) {
       const errorText = await response.text();
       console.error("Anthropic error:", response.status, errorText);
+
+      // Handle rate limits gracefully
+      if (response.status === 429) {
+        return new Response(JSON.stringify({ 
+          error: "The AI service is temporarily busy. Please wait a moment and try again.",
+          retryable: true 
+        }), {
+          status: 200,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       return new Response(JSON.stringify({ error: `API error: ${response.status}` }), {
-        status: 500,
+        status: 200,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
@@ -249,7 +277,6 @@ serve(async (req) => {
     const result = await response.json();
     const content = result.content?.[0]?.text || "";
 
-    // Check for truncation
     if (result.stop_reason === "max_tokens") {
       console.warn("Response was truncated due to max_tokens");
     }
@@ -260,7 +287,7 @@ serve(async (req) => {
   } catch (e) {
     console.error("ai-chat error:", e);
     return new Response(JSON.stringify({ error: e instanceof Error ? e.message : "Unknown error" }), {
-      status: 500,
+      status: 200,
       headers: { ...corsHeaders, "Content-Type": "application/json" },
     });
   }
