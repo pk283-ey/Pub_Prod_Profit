@@ -154,7 +154,7 @@ const Dashboard = () => {
       </main>
 
       {/* AI Chat */}
-      <AIChatPanel open={aiOpen} onClose={() => setAiOpen(false)} data={filteredData} filters={filters} />
+      <AIChatPanel open={aiOpen} onClose={() => setAiOpen(false)} data={filteredData} filters={filters} uploadId={uploadId} />
     </div>
   );
 };
