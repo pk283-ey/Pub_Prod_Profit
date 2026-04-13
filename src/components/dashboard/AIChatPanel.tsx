@@ -44,8 +44,12 @@ export const AIChatPanel = ({ open, onClose, data, filters, uploadId }: AIChatPa
         },
       });
       if (error) throw error;
-      const parsed = typeof result.response === 'string' ? JSON.parse(result.response) : result.response;
-      if (Array.isArray(parsed)) setInsights(parsed);
+      if (result.error) {
+        console.warn('Insights unavailable:', result.error);
+      } else {
+        const parsed = typeof result.response === 'string' ? JSON.parse(result.response) : result.response;
+        if (Array.isArray(parsed)) setInsights(parsed);
+      }
     } catch (err) {
       console.error('Insights error:', err);
     }
