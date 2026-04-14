@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { X, Sparkles, Send, Lightbulb } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { supabase } from '@/integrations/supabase/client';
 import { ProductRow, Filters } from '@/lib/types';
 
@@ -145,7 +146,7 @@ export const AIChatPanel = ({ open, onClose, data, filters, uploadId }: AIChatPa
                     [&_th]:border [&_th]:border-border [&_th]:bg-muted [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold
                     [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1.5
                     [&_tr:nth-child(even)]:bg-muted/30">
-                    <ReactMarkdown>{msg.content}</ReactMarkdown>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                   </div>
                 ) : (
                   msg.content
