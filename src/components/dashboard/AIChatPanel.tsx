@@ -146,7 +146,7 @@ export const AIChatPanel = ({ open, onClose, data, filters, uploadId }: AIChatPa
                     [&_th]:border [&_th]:border-border [&_th]:bg-muted [&_th]:px-2 [&_th]:py-1.5 [&_th]:text-left [&_th]:font-semibold
                     [&_td]:border [&_td]:border-border [&_td]:px-2 [&_td]:py-1.5
                     [&_tr:nth-child(even)]:bg-muted/30">
-                    <ReactMarkdown>{msg.content}</ReactMarkdown>
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                   </div>
                 ) : (
                   msg.content
