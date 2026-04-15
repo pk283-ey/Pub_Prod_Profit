@@ -182,6 +182,23 @@ export type Database = {
     }
     Functions: {
       execute_readonly_query: { Args: { query_text: string }; Returns: Json }
+      get_budget_total: {
+        Args: {
+          p_horizon_quarters?: number
+          p_scope_col?: string
+          p_scope_val?: string
+          p_upload_id: string
+        }
+        Returns: Json
+      }
+      get_monthly_actuals: {
+        Args: {
+          p_scope_col?: string
+          p_scope_val?: string
+          p_upload_id: string
+        }
+        Returns: Json
+      }
     }
     Enums: {
       [_ in never]: never

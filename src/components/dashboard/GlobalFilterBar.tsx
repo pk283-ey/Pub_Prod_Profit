@@ -37,7 +37,7 @@ export const GlobalFilterBar = ({ filters, setFilters, options }: GlobalFilterBa
   });
 
   return (
-    <div className="sticky top-14 z-40 flex flex-wrap items-center gap-3 border-b border-border bg-filter-bar px-6 py-3">
+    <div className="sticky top-[5.75rem] z-30 flex flex-wrap items-center gap-3 border-b border-border bg-filter-bar px-6 py-3">
       {/* SBU multi-select */}
       <FilterDropdown
         label="SBU"
