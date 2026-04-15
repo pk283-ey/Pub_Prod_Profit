@@ -74,7 +74,7 @@ export const ForecastChart = ({
             <XAxis dataKey="name" tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
             <YAxis tickFormatter={v => formatCompact(v)} tick={{ fontSize: 11 }} stroke="hsl(var(--muted-foreground))" />
             <Tooltip
-              formatter={(v: number) => formatCompact(v)}
+              formatter={(v: unknown) => Array.isArray(v) ? `${formatCompact(v[0])} – ${formatCompact(v[1])}` : formatCompact(v)}
               contentStyle={{
                 backgroundColor: 'hsl(var(--card))',
                 border: '1px solid hsl(var(--border))',
