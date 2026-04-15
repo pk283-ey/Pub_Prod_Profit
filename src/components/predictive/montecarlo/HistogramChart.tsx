@@ -14,12 +14,12 @@ const BINS = 40;
 export const HistogramChart = ({ result, budgetTarget }: HistogramChartProps) => {
   const [selectedQ, setSelectedQ] = useState(0);
 
+  const qData = result.quarterlyData[selectedQ];
+
   const histData = useMemo(() => {
-    const qData = result.quarterlyData[selectedQ];
     if (!qData) return [];
     const values = qData.values;
     if (!values.length) return [];
-    const values = qData.values;
     const min = values[0];
     const max = values[values.length - 1];
     const binWidth = (max - min) / BINS || 1;
