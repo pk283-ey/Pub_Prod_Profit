@@ -56,7 +56,7 @@ export const MonteCarloConfig = ({ settings, onChange, scopeOptions, data, uploa
         priceErosion: settings.priceErosion,
         volumeGrowth: settings.volumeGrowth,
         launchRampUp: settings.launchRampUp,
-      }, settings.budgetTarget ?? autoBudget || null);
+      }, settings.budgetTarget ?? (autoBudget || null));
       onResult(result);
       setRunning(false);
     }, 800);
@@ -263,7 +263,7 @@ export const MonteCarloConfig = ({ settings, onChange, scopeOptions, data, uploa
           <div className="mt-1 flex items-center gap-2">
             <input
               type="number"
-              value={settings.budgetTarget ?? autoBudget || ''}
+              value={settings.budgetTarget ?? (autoBudget || '')}
               onChange={e => onChange({ ...settings, budgetTarget: e.target.value ? Number(e.target.value) : null })}
               placeholder={autoBudget ? autoBudget.toFixed(0) : 'Enter target'}
               className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-sm"

@@ -15,10 +15,7 @@ interface ForecastResultsProps {
 export const ForecastResults = ({ result, settings, uploadId }: ForecastResultsProps) => {
   if (!result) {
     return (
-      <EmptyState
-        title="No Forecast Yet"
-        message="Configure your parameters and click Run Forecast to generate predictions."
-      />
+      <EmptyState message="Configure your parameters and click Run Forecast to generate predictions." />
     );
   }
 

@@ -16,10 +16,7 @@ interface MonteCarloResultsProps {
 export const MonteCarloResults = ({ result, settings, uploadId }: MonteCarloResultsProps) => {
   if (!result) {
     return (
-      <EmptyState
-        title="No Simulation Yet"
-        message="Configure your parameters and click Run Simulation to generate probability analysis."
-      />
+      <EmptyState message="Configure your parameters and click Run Simulation to generate probability analysis." />
     );
   }
 
