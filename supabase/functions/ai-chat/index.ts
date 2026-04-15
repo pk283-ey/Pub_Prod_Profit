@@ -27,7 +27,8 @@ Columns:
   copa_division TEXT, segment TEXT, sales_channel TEXT
   -- Time --
   scenario TEXT (Actuals | Budgeted | Latest Estimate),
-  month_text TEXT (e.g. Jan-24), month_name TEXT (e.g. January),
+  month_text TEXT (contains raw numeric date serials — DO NOT use for filtering),
+  month_name TEXT (abbreviated: Jan, Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec — always use this for month filtering),
   month_num INT (1-12), year INT, fiscal_year INT, fiscal_quarter TEXT (FQ1-FQ4)
   -- Metrics (always SUM when aggregating) --
   sales NUMERIC (net sales revenue), cogm NUMERIC (cost of goods manufactured),
@@ -64,7 +65,9 @@ CRITICAL RULES:
 9. Column names in output should be human-readable using AS aliases.
 10. Text comparisons should be case-insensitive: use ILIKE or lower().
 11. If the user asks about "products", use sku_desc. If "product group", use product_group.
-12. Default to scenario = 'Actuals' unless user mentions budget/budgeted/latest estimate.`;
+12. Default to scenario = 'Actuals' unless user mentions budget/budgeted/latest estimate.
+13. NEVER filter on month_text — it contains numeric serials. Use month_name and year instead.
+14. month_name uses 3-letter abbreviations: Jan, Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec.`;
 }
 
 const FORMAT_SYSTEM_PROMPT = `You are a data analyst presenting query results.
