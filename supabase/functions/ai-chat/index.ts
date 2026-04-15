@@ -28,7 +28,7 @@ Columns:
   -- Time --
   scenario TEXT (Actuals | Budgeted | Latest Estimate),
   month_text TEXT (contains raw numeric date serials — DO NOT use for filtering),
-  month_name TEXT (e.g. January, February, March — always use this for month filtering),
+  month_name TEXT (abbreviated: Jan, Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec — always use this for month filtering),
   month_num INT (1-12), year INT, fiscal_year INT, fiscal_quarter TEXT (FQ1-FQ4)
   -- Metrics (always SUM when aggregating) --
   sales NUMERIC (net sales revenue), cogm NUMERIC (cost of goods manufactured),
