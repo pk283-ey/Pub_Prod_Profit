@@ -66,8 +66,8 @@ CRITICAL RULES:
 10. Text comparisons should be case-insensitive: use ILIKE or lower().
 11. If the user asks about "products", use sku_desc. If "product group", use product_group.
 12. Default to scenario = 'Actuals' unless user mentions budget/budgeted/latest estimate.
-13. NEVER filter on month_text — it contains numeric serials. Use month_name (e.g. 'April') and year instead.
-14. When user says "Apr 2025", filter with: month_name = 'April' AND year = 2025.`;
+13. NEVER filter on month_text — it contains numeric serials. Use month_name and year instead.
+14. month_name uses 3-letter abbreviations: Jan, Feb, Mar, Apr, May, Jun, Jul, Aug, Sep, Oct, Nov, Dec.`;
 }
 
 const FORMAT_SYSTEM_PROMPT = `You are a data analyst presenting query results.
