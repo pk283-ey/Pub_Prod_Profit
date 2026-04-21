@@ -73,8 +73,6 @@ export const SalesDonut = ({ data }: SalesDonutProps) => {
             outerRadius="80%"
             dataKey="sales"
             nameKey="name"
-            label={({ name, share }) => `${name} ${share.toFixed(1)}%`}
-            labelLine
           >
             {chartData.map((entry, i) => (
               <Cell key={i} fill={entry.fill} />

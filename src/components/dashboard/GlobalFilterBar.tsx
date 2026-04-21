@@ -19,7 +19,6 @@ export const GlobalFilterBar = ({ filters, setFilters, options }: GlobalFilterBa
     filters.sbu.length > 0,
     filters.scenarios.length !== options.scenarios.length,
     filters.fiscalQuarters.length !== 4,
-    filters.therapyAreas.length > 0,
   ].filter(Boolean).length;
 
   const toggleChip = (field: 'scenarios' | 'fiscalQuarters', value: string) => {
@@ -90,14 +89,6 @@ export const GlobalFilterBar = ({ filters, setFilters, options }: GlobalFilterBa
           </button>
         ))}
       </div>
-
-      {/* Therapy Area */}
-      <FilterDropdown
-        label="Therapy Area"
-        values={filters.therapyAreas}
-        options={options.therapyAreas}
-        onChange={v => setFilters({ ...filters, therapyAreas: v })}
-      />
 
       {/* Clear + badge */}
       <div className="ml-auto flex items-center gap-2">

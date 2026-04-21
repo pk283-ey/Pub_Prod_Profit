@@ -34,7 +34,6 @@ const Dashboard = () => {
         marginPct={kpis.marginPct}
         topTherapyArea={kpis.topTherapyArea}
         topProductGroup={kpis.topProductGroup}
-        topBrand={kpis.topBrand}
       />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-5">
